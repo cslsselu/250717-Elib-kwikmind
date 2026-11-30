@@ -25,6 +25,7 @@ import {
   updateDoc,
   where,
   increment,
+  Timestamp,
 } from "firebase/firestore";
 import {
   Alert,
@@ -64,14 +65,79 @@ const newSessionId = () => {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 };
 
+// createdAt is a Firestore Timestamp; older docs may be missing it.
+const createdAtMillis = (p) => {
+  const v = p.createdAt;
+  if (!v) return 0;
+  if (typeof v.toMillis === "function") return v.toMillis();
+  const t = new Date(v).getTime();
+  return Number.isNaN(t) ? 0 : t;
+};
+
+const textCompare = (a, b) =>
+  String(a || "").localeCompare(String(b || ""), undefined, {
+    sensitivity: "base",
+    numeric: true,
+  });
+
+const SORT_OPTIONS = {
+  recent: {
+    label: "Most recent",
+    compare: (a, b) => createdAtMillis(b) - createdAtMillis(a),
+  },
+  title: {
+    label: "Title (A-Z)",
+    compare: (a, b) => textCompare(a.title, b.title),
+  },
+  author: {
+    label: "Author (A-Z)",
+    compare: (a, b) => textCompare(a.Author, b.Author),
+  },
+  views: {
+    label: "Most viewed",
+    compare: (a, b) =>
+      Number(b.viewed_count || 0) - Number(a.viewed_count || 0),
+  },
+};
+
+const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
+const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZE_STORAGE_KEY = "pdfListPageSize";
+
+const readStoredPageSize = () => {
+  const stored = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+  return PAGE_SIZE_OPTIONS.includes(stored) ? stored : DEFAULT_PAGE_SIZE;
+};
+
+// Page numbers to show, with "ellipsis" markers for gaps,
+// e.g. [1, "ellipsis", 4, 5, 6, "ellipsis", 12].
+const getPageItems = (current, total, siblings = 1) => {
+  const pages = new Set([1, total]);
+  for (let p = current - siblings; p <= current + siblings; p++) {
+    if (p >= 1 && p <= total) pages.add(p);
+  }
+  const sorted = [...pages].sort((a, b) => a - b);
+  const items = [];
+  sorted.forEach((p, i) => {
+    if (i > 0) {
+      const gap = p - sorted[i - 1];
+      if (gap === 2) items.push(p - 1);
+      else if (gap > 2) items.push("ellipsis");
+    }
+    items.push(p);
+  });
+  return items;
+};
+
 export default function PdfList({
   managementMode = false,
   filterMode = "all",
 }) {
   const [pdfs, setPdfs] = useState([]);
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState("recent");
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const [itemsPerPage, setItemsPerPage] = useState(readStoredPageSize);
   const [showAddBook, setShowAddBook] = useState(false);
   const [showUpdateBook, setShowUpdateBook] = useState(false);
   const [bookTitle, setBookTitle] = useState("");
@@ -203,18 +269,21 @@ export default function PdfList({
     };
   }, [type, selectedGroup, selectedCategory]);
 
-  const filtered = useMemo(
-    () =>
-      pdfs.filter((p) =>
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const compare = (SORT_OPTIONS[sortBy] || SORT_OPTIONS.recent).compare;
+
+    return pdfs
+      .filter((p) =>
         `${p.title || ""} 
        ${p.Author || ""} 
        ${Array.isArray(p.categories) ? p.categories.join(" ") : ""}
        ${p.group || ""}`
           .toLowerCase()
-          .includes(search.trim().toLowerCase())
-      ),
-    [pdfs, search]
-  );
+          .includes(term)
+      )
+      .sort((a, b) => compare(a, b) || textCompare(a.title, b.title));
+  }, [pdfs, search, sortBy]);
   const totalPages = Math.ceil(filtered.length / itemsPerPage);
   const safeCurrentPage = Math.min(currentPage, Math.max(1, totalPages));
   const indexOfFirstItem = (safeCurrentPage - 1) * itemsPerPage;
@@ -222,6 +291,14 @@ export default function PdfList({
     indexOfFirstItem,
     indexOfFirstItem + itemsPerPage
   );
+  const indexOfLastItem = indexOfFirstItem + currentItems.length;
+
+  const changePageSize = (size) => {
+    setItemsPerPage(size);
+    localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size));
+    // Stay on the page that contains the first row currently shown.
+    setCurrentPage(Math.floor(indexOfFirstItem / size) + 1);
+  };
 
   const pdfFile = useMemo(() => (pdfUrl ? { url: pdfUrl } : null), [pdfUrl]);
   // A transaction is essential: a read followed by a normal update allows races.
@@ -643,7 +720,12 @@ export default function PdfList({
         createdAt: serverTimestamp(),
       };
       const created = await addDoc(collection(db, "pdfs"), data);
-      setPdfs((old) => [...old, { ...data, id: created.id }]);
+      // serverTimestamp() is only a placeholder locally; use "now" so the
+      // new book sorts correctly under "Most recent" without a reload.
+      setPdfs((old) => [
+        ...old,
+        { ...data, createdAt: Timestamp.now(), id: created.id },
+      ]);
       setCurrentPage(1);
       setSearch("");
       setShowAddBook(false);
@@ -920,6 +1002,21 @@ export default function PdfList({
           }}
           style={{ maxWidth: 260 }}
         />
+        <Form.Select
+          aria-label="Sort PDFs"
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value);
+            setCurrentPage(1);
+          }}
+          style={{ maxWidth: 180 }}
+        >
+          {Object.entries(SORT_OPTIONS).map(([key, opt]) => (
+            <option key={key} value={key}>
+              Sort: {opt.label}
+            </option>
+          ))}
+        </Form.Select>
       </div>
       {loading ? (
         <div className="text-center py-5">
@@ -1033,27 +1130,68 @@ export default function PdfList({
               )}
             </tbody>
           </Table>
-          {totalPages > 1 && (
-            <div className="d-flex justify-content-center mt-3">
-              <Pagination>
-                <Pagination.Prev
-                  disabled={safeCurrentPage === 1}
-                  onClick={() => setCurrentPage(safeCurrentPage - 1)}
-                />
-                {Array.from({ length: totalPages }, (_, i) => (
-                  <Pagination.Item
-                    key={i + 1}
-                    active={i + 1 === safeCurrentPage}
-                    onClick={() => setCurrentPage(i + 1)}
-                  >
-                    {i + 1}
-                  </Pagination.Item>
-                ))}
-                <Pagination.Next
-                  disabled={safeCurrentPage === totalPages}
-                  onClick={() => setCurrentPage(safeCurrentPage + 1)}
-                />
-              </Pagination>
+          {filtered.length > 0 && (
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-3 mb-5">
+              <div className="text-muted small">
+                Showing {indexOfFirstItem + 1}–{indexOfLastItem} of{" "}
+                {filtered.length}
+              </div>
+
+              {totalPages > 1 && (
+                <Pagination className="mb-0">
+                  <Pagination.First
+                    disabled={safeCurrentPage === 1}
+                    onClick={() => setCurrentPage(1)}
+                  />
+                  <Pagination.Prev
+                    disabled={safeCurrentPage === 1}
+                    onClick={() => setCurrentPage(safeCurrentPage - 1)}
+                  />
+                  {getPageItems(safeCurrentPage, totalPages).map((item, i) =>
+                    item === "ellipsis" ? (
+                      <Pagination.Ellipsis key={`ellipsis-${i}`} disabled />
+                    ) : (
+                      <Pagination.Item
+                        key={item}
+                        active={item === safeCurrentPage}
+                        onClick={() => setCurrentPage(item)}
+                      >
+                        {item}
+                      </Pagination.Item>
+                    )
+                  )}
+                  <Pagination.Next
+                    disabled={safeCurrentPage === totalPages}
+                    onClick={() => setCurrentPage(safeCurrentPage + 1)}
+                  />
+                  <Pagination.Last
+                    disabled={safeCurrentPage === totalPages}
+                    onClick={() => setCurrentPage(totalPages)}
+                  />
+                </Pagination>
+              )}
+
+              <div className="d-flex align-items-center gap-2">
+                <p
+                  htmlFor="pdf-page-size"
+                  className="text-muted small text-nowrap mb-0"
+                >
+                  Rows per page
+                </p>
+                <Form.Select
+                  id="pdf-page-size"
+                  size="sm"
+                  value={itemsPerPage}
+                  onChange={(e) => changePageSize(Number(e.target.value))}
+                  style={{ width: 80 }}
+                >
+                  {PAGE_SIZE_OPTIONS.map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </Form.Select>
+              </div>
             </div>
           )}
         </>
