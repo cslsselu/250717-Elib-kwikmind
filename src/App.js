@@ -35,6 +35,7 @@ import ArticleList from "./pages/ArticleList";
 import CategoryPdfList from "./pages/categoryPdfList";
 import Logger from "../src/pages/Logger";
 import PdfViewerPage from "./pages/PdfViewerPage";
+import Profile from "./pages/Profile";
 
 import DropdownComponent from "../src/Dropdown";
 import CategoryDropdownComponent from "../src/CategoryDropdown";
@@ -837,6 +838,11 @@ function App() {
               <Route path="/view" element={<ViewPost />} />
 
               <Route path="/viewLogs" element={<ViewLogs />} />
+
+              <Route
+                path="/profile"
+                element={<Profile onNameChange={setUsername} />}
+              />
 
               {isAdmin ? (
                 <>

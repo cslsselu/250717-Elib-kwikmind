@@ -196,13 +196,13 @@ function CreatePost(props) {
     <>
       <form
         onSubmit={handleSubmit}
-        className="mt-5"
+        className="mt-5 gap-5"
         style={{ minHeight: "90%" }}
       >
         <div className="post-container mt-6">
           <div className="post-box">
             <h1 className="post-title">
-              {isEditing ? "Edit Post" : "Create A Post"}
+              {isEditing ? "Edit Post" : "Create a Post"}
             </h1>
             <div className="form-group">
               {/* <label className="form-label">Title:</label> */}
