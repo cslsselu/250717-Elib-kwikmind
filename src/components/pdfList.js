@@ -100,6 +100,17 @@ const SORT_OPTIONS = {
   },
 };
 
+const savedFileName = (pdf) => {
+  if (!pdf) return "";
+  if (pdf.fileName) return pdf.fileName;
+  try {
+    const path = decodeURIComponent(new URL(pdf.url).pathname);
+    const name = path.split("/").pop();
+    if (name) return name;
+  } catch (e) {}
+  return pdf.title ? `${pdf.title}.pdf` : "Current PDF";
+};
+
 const PAGE_SIZE_OPTIONS = [5, 10, 25, 50];
 const DEFAULT_PAGE_SIZE = 10;
 const PAGE_SIZE_STORAGE_KEY = "pdfListPageSize";
@@ -177,6 +188,7 @@ export default function PdfList({
   const idlePromptRef = useRef(null);
   const closingRef = useRef(false);
   const mountedRef = useRef(true);
+  const fileInputRef = useRef(null);
 
   const selectedGroup = sessionStorage.getItem("selectedGroup");
   const selectedCategory = sessionStorage.getItem("selectedCategory");
@@ -705,6 +717,7 @@ export default function PdfList({
         title,
         Author: author,
         url,
+        fileName: bookFile.name,
         access: bookAccess,
         maxReadingMinutes:
           bookAccess === "restricted" ? minutes : DEFAULT_MINUTES,
@@ -836,6 +849,7 @@ export default function PdfList({
           .map((category) => category.trim())
           .filter(Boolean),
         url,
+        ...(bookFile ? { fileName: bookFile.name } : {}),
         access: bookAccess,
         maxReadingMinutes:
           bookAccess === "restricted" ? minutes : DEFAULT_MINUTES,
@@ -1256,13 +1270,45 @@ export default function PdfList({
               </Form.Group>
               <Form.Group className="mb-3">
                 <p>PDF file</p>
-                <Form.Control
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  required
-                  disabled={uploading}
-                  onChange={(e) => setBookFile(e.target.files?.[0] || null)}
-                />
+                {showUpdateBook ? (
+                  <>
+                    {/* Looks like the Add form's file input, but shows the
+                        saved file instead of "No file chosen". Browsers don't
+                        allow pre-filling a real file input. */}
+                    <label
+                      htmlFor="update-book-file"
+                      className="input-group mb-0"
+                      style={{ cursor: uploading ? "default" : "pointer" }}
+                    >
+                      <span className="input-group-text">Choose File</span>
+                      <span
+                        className="form-control text-truncate"
+                        title={
+                          bookFile ? bookFile.name : savedFileName(selectedPdf)
+                        }
+                      >
+                        {bookFile ? bookFile.name : savedFileName(selectedPdf)}
+                      </span>
+                    </label>
+                    <input
+                      id="update-book-file"
+                      ref={fileInputRef}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      hidden
+                      disabled={uploading}
+                      onChange={(e) => setBookFile(e.target.files?.[0] || null)}
+                    />
+                  </>
+                ) : (
+                  <Form.Control
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    required
+                    disabled={uploading}
+                    onChange={(e) => setBookFile(e.target.files?.[0] || null)}
+                  />
+                )}
               </Form.Group>
               <Form.Group className="mb-3">
                 <p>Access Type</p>
@@ -1311,6 +1357,8 @@ export default function PdfList({
                 disabled={uploading}
                 onClick={() => {
                   setShowAddBook(false);
+                  setShowUpdateBook(false);
+                  setSelectedPdf(null);
                   resetBookForm();
                 }}
               >
